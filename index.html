@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Smart Helmet Simulation (BLE)</title>
+  <style>
+    /* تم الحفاظ على تصميم الألوان الجديد */
+    body {
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      background: #1e1e2f; 
+      color: #e0e0e0; 
+      text-align: center;
+      padding: 20px;
+    }
+    h1 {
+      color: #72f1b8; 
+      font-weight: 300;
+      margin-bottom: 5px;
+    }
+    .zones {
+      display: flex;
+      justify-content: center;
+      gap: 30px;
+      margin-top: 40px;
+      margin-bottom: 40px;
+    }
+    .zone {
+      width: 140px;
+      height: 140px;
+      border-radius: 50%; 
+      background: #282a36; 
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      font-size: 30px;
+      font-weight: bold;
+      border: 4px solid #44475a;
+      transition: background 0.4s, border-color 0.4s, transform 0.2s;
+      box-shadow: 0 4px 15px rgba(0, 0, 0, 0.4);
+      cursor: default;
+    }
+    .zone span {
+        font-size: 14px;
+        font-weight: normal;
+        margin-top: 5px;
+        color: #999;
+    }
+    .zone.active-safe {
+      background: #36a34d; 
+      border-color: #72f1b8;
+      transform: scale(1.05);
+    }
+    .zone.active-alert {
+      background: #ff5555; 
+      border-color: #ffb86c;
+      transform: scale(1.1);
+      animation: pulse 1s infinite;
+    }
+    @keyframes pulse {
+      0% { box-shadow: 0 0 10px #ff5555; }
+      50% { box-shadow: 0 0 20px #ff5555, 0 0 30px #ff5555; }
+      100% { box-shadow: 0 0 10px #ff5555; }
+    }
+
+    .data {
+      margin-top: 20px;
+      font-size: 20px;
+      padding: 15px;
+      background: #282a36;
+      border-radius: 8px;
+      max-width: 600px;
+      margin-left: auto;
+      margin-right: auto;
+    }
+    .data p {
+      margin: 8px 0;
+    }
+    .data span {
+      display: inline-block;
+      min-width: 150px;
+      color: #f8f8f2;
+    }
+    #status {
+      margin-top: 25px;
+      padding: 10px;
+      font-size: 15px;
+      color: #ffc777;
+      background: #3a3b50;
+      border-radius: 5px;
+      max-width: 80%;
+      margin-left: auto;
+      margin-right: auto;
+      white-space: pre-wrap;
+    }
+    button {
+      margin-top: 20px;
+      padding: 12px 25px;
+      font-size: 18px;
+      cursor: pointer;
+      border: none;
+      border-radius: 5px;
+      background: #bd93f9; 
+      color: #1e1e2f;
+      transition: background 0.3s;
+      font-weight: bold;
+    }
+    button:hover {
+      background: #ff79c6;
+    }
+  </style>
+</head>
+<body>
+
+  <h1>Smart Safety Helmet – BLE Simulation</h1>
+  <button id="connectBtn">Connect to Helmet (BLE)</button>
+  <div id="status">Not connected</div>
+
+  <div class="zones">
+    <div id="zoneA" class="zone">A <span>القريب جداً</span></div>
+    <div id="zoneB" class="zone">B <span>قريب</span></div>
+    <div id="zoneC" class="zone">C <span>بعيد</span></div>
+  </div>
+
+  <div class="data">
+    <p>
+      <span><strong style="color: #ffb86c;">Temp:</strong> <span id="temp_val">--</span> °C</span>
+      <span><strong style="color: #8be9fd;">Hum:</strong> <span id="hum_val">--</span> %</span>
+    </p>
+    <p>
+      <span><strong style="color: #ff6e6e;">Gas:</strong> <span id="gas_val">--</span></span>
+      <span><strong style="color: #50fa7b;">Alert:</strong> <span id="alert_val">--</span></span>
+    </p>
+    <p>
+      <span><strong style="color: #bd93f9;">BLE RSSI:</strong> <span id="rssi_val">--</span> dBm</span>
+      <span><strong style="color: #f1fa8c;">Zone:</strong> <span id="zone_val">--</span></span>
+    </p>
+  </div>
+
+  <script>
+    const UART_SERVICE_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+    const UART_CHAR_UUID    = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+
+    let device = null;
+    let characteristic = null;
+    // متغيرات تثبيت الزون
+    let currentConfirmedZone = "B"; 
+    let tempZoneHistory = [];       
+    const HISTORY_SIZE = 3;         
+    const RSSI_MIN = -85; 
+    const RSSI_MAX = -48; 
+    let lastRssi = null;
+    let rssiInterval = null;
+    let lastAlert = 0;
+    
+    // متغيرات التنبيه الصوتي
+    let audioContext = null;
+    let oscillator = null;
+    let gainNode = null;
+
+    // عناصر الزونات
+    const zoneElems = {
+      A: document.getElementById('zoneA'),
+      B: document.getElementById('zoneB'),
+      C: document.getElementById('zoneC')
+    };
+
+    function highlightZones(zone, alert){
+      for(const key of ['A','B','C']){
+        zoneElems[key].className = 'zone';
+      }
+      if(!zoneElems[zone]) return;
+
+      if(alert === 1){
+        zoneElems[zone].classList.add('active-alert');
+      }else{
+        zoneElems[zone].classList.add('active-safe');
+      }
+      document.getElementById('zone_val').textContent = zone;
+    }
+
+    function getTempZoneFromRssi(rssi){
+      if(rssi == null) return currentConfirmedZone;
+      const r = Math.abs(rssi);
+
+      if(r <= 55) return 'A'; 
+      else if(r >= 56 && r <= 65) return 'B'; 
+      else if(r >= 66 && r <= 85) return 'C'; 
+      
+      return currentConfirmedZone;
+    }
+
+    function checkAndConfirmZone(tempZone){
+        tempZoneHistory.push(tempZone);
+        if (tempZoneHistory.length > HISTORY_SIZE) {
+            tempZoneHistory.shift(); 
+        }
+        
+        if (tempZoneHistory.length === HISTORY_SIZE) {
+            const firstZone = tempZoneHistory[0];
+            const allMatch = tempZoneHistory.every(z => z === firstZone);
+
+            if (allMatch && firstZone !== currentConfirmedZone) {
+                currentConfirmedZone = firstZone;
+                tempZoneHistory = []; 
+                document.getElementById('status').textContent += \nZone changed and confirmed to: ${currentConfirmedZone};
+            }
+        }
+        
+        highlightZones(currentConfirmedZone, lastAlert);
+    }
+    
+    function startRssiSimulation(){
+        if (rssiInterval) clearInterval(rssiInterval);
+
+        rssiInterval = setInterval(() => {
+            let newRssi;
+            if (lastRssi === null) {
+                 newRssi = -60; 
+            } else {
+                 let delta = Math.floor(Math.random() * 21) - 10; 
+                 newRssi = lastRssi + delta;
+                 
+                 if (newRssi > RSSI_MAX) newRssi = RSSI_MAX;
+                 if (newRssi < RSSI_MIN) newRssi = RSSI_MIN;
+            }
+            
+            lastRssi = newRssi;
+            document.getElementById('rssi_val').textContent = lastRssi;
+            
+            const tempZone = getTempZoneFromRssi(lastRssi);
+            checkAndConfirmZone(tempZone);
+
+        }, 1000); 
+         document.getElementById('status').textContent += "\n(RSSI/Zone simulation started)";
+    }
+    
+    function startBeeping() {
+        if (!audioContext) {
+            audioContext = new (window.AudioContext || window.webkitAudioContext)();
+        }
+
+        if (oscillator && oscillator.start) return; 
+
+        oscillator = audioContext.createOscillator();
+        gainNode = audioContext.createGain();
+
+        oscillator.type = 'square'; 
+        oscillator.frequency.setValueAtTime(440, audioContext.currentTime); 
+        gainNode.gain.setValueAtTime(0.3, audioContext.currentTime); 
+
+        oscillator.connect(gainNode);
+        gainNode.connect(audioContext.destination);
+
+        oscillator.start();
+        
+        let isMuted = false;
+        const toggleGain = setInterval(() => {
+            if (!lastAlert || !audioContext) {
+                 clearInterval(toggleGain); 
+                 stopBeeping();
+                 return;
+            }
+            if (isMuted) {
+                gainNode.gain.setValueAtTime(0.3, audioContext.currentTime);
+            } else {
+                gainNode.gain.setValueAtTime(0.0, audioContext.currentTime);
+            }
+            isMuted = !isMuted;
+        }, 200);
+        
+        console.log("Audio alarm started.");
+    }
+    function stopBeeping() {
+        if (oscillator) {
+            oscillator.stop(0); 
+            oscillator.disconnect();
+            oscillator = null;
+        }
+        console.log("Audio alarm stopped.");
+    }
+    
+    // -----------------------------------------------------
+    // دالة الاتصال (تم تبسيط عملية البحث عن الجهاز)
+    // -----------------------------------------------------
+
+    async function connectBLE(){
+      try{
+        document.getElementById('status').textContent = "Requesting device...";
+
+        // ** التعديل الرئيسي هنا: استخدام acceptAllDevices: true لزيادة موثوقية الاتصال **
+        device = await navigator.bluetooth.requestDevice({
+          acceptAllDevices: true,
+          optionalServices: [UART_SERVICE_UUID] // يبقى هذا ضرورياً للوصول للخدمة
+        });
+
+        document.getElementById('status').textContent = "Connecting...";
+        const server = await device.gatt.connect();
+        const service = await server.getPrimaryService(UART_SERVICE_UUID);
+        characteristic = await service.getCharacteristic(UART_CHAR_UUID);
+
+        await characteristic.startNotifications();
+        characteristic.addEventListener('characteristicvaluechanged', onValueChanged);
+
+        document.getElementById('status').textContent = "Connected via BLE. Data streaming.";
+
+        startRssiSimulation();
+
+        // محاولة قراءة RSSI من الإعلانات
+        try{
+          await device.watchAdvertisements();
+          device.addEventListener('advertisementreceived', event => {
+            const rssi = event.rssi;
+            if(rssi !== undefined && rssi !== null) {
+                lastRssi = rssi;
+                document.getElementById('rssi_val').textContent = rssi;
+            }
+          });
+          document.getElementById('status').textContent += "\n(Actual RSSI updates enabled)";
+        }catch(e){
+          console.log('watchAdvertisements not supported or blocked:', e);
+        }
+
+      }catch(err){
+        console.error(err);
+        document.getElementById('status').textContent =
+          "Connection failed: " + err;
+          if (rssiInterval) clearInterval(rssiInterval);
+          stopBeeping(); 
+      }
+    }
+
+    function onValueChanged(event){
+      const value = new TextDecoder().decode(event.target.value);
+      const line = value.trim();
+
+      const tempMatch  = line.match(/TEMP:([\d\.\-]+)/);
+      const humMatch   = line.match(/HUM:([\d\.\-]+)/);
+      const gasMatch   = line.match(/GAS:(\d+)/);
+      const alertMatch = line.match(/ALERT:(\d+)/);
+
+      const temp  = tempMatch  ? parseFloat(tempMatch[1]) : null;
+      const hum   = humMatch   ? parseFloat(humMatch[1])  : null;
+      const gas   = gasMatch   ? parseInt(gasMatch[1])    : null;
+      const alert = alertMatch ? parseInt(alertMatch[1])  : 0;
+
+      lastAlert = alert;
+      
+      // إدارة الصوت
+      if (lastAlert === 1) {
+          startBeeping(); 
+      } else {
+          stopBeeping();
+      }
+
+      if(temp !== null) document.getElementById('temp_val').textContent = temp.toFixed(1);
+      if(hum  !== null) document.getElementById('hum_val').textContent  = hum.toFixed(1);
+      if(gas  !== null) document.getElementById('gas_val').textContent  = gas;
+      document.getElementById('alert_val').textContent = alert ? "ON" : "OFF";
+
+      checkAndConfirmZone(getTempZoneFromRssi(lastRssi));
+    }
+
+    document.getElementById('connectBtn').addEventListener('click', connectBLE);
+  </script>
+
+</body>
+</html>
